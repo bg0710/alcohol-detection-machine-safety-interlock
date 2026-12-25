@@ -76,6 +76,6 @@ docs/*.png                           block diagram, flowchart, timing plot
 
 ## Author
 
-**Bhargab Gogoi** · B.Tech mini-project, Electrical Engineering, Jorhat Engineering College
+**Bhargab Gogoi**, with **Nishita Phukan** and **Pallab Sonowal** · B.Tech mini-project, Electrical Engineering, Jorhat Engineering College
 
 MIT License.
