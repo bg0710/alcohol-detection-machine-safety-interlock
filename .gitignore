@@ -11,3 +11,9 @@
 *.obj
 *.lst
 *.map
+
+# simulator build folder
+sim/build/
+
+# keep the prebuilt simulator hex
+!firmware/*.hex

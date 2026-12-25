@@ -1,0 +1,176 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{lmodern}
+\usepackage[T1]{fontenc}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{siunitx}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage[section]{placeins}
+\graphicspath{{fig/}}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+\lstset{basicstyle=\ttfamily\footnotesize,frame=single,rulecolor=\color{gray},columns=fullflexible,breaklines=true,showstringspaces=false,keepspaces=true,keywordstyle=\bfseries,language=C}
+
+\title{\textbf{Alcohol Detection and Machine Safety Interlock\\on an 8051 Microcontroller}\\[4pt]
+\large Technical Report}
+\author{Bhargab Gogoi\\
+\small B.Tech mini-project, Department of Electrical Engineering, Jorhat Engineering College\\
+\small \href{mailto:gogoibhargab77@gmail.com}{gogoibhargab77@gmail.com} \quad
+\href{https://github.com/bg0710/alcohol-detection-machine-safety-interlock}{github.com/bg0710/alcohol-detection-machine-safety-interlock}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent This report describes an interlock that allows a DC-motor-driven machine to run only while an MQ-3 sensor reports alcohol-free air. An AT89C51 microcontroller reads the sensor's digital output. It drives the motor through an L293D H-bridge, sounds a buzzer and shows the state on a 16$\times$2 character LCD. The firmware was written in Embedded C in Keil \textmu Vision and the circuit was built and tested in Proteus. For this report the same source was also compiled with the open-source SDCC compiler and run on the s51 instruction-level simulator. A scripted test confirms the output pattern in both sensor states. It also measures the reaction time: the sensor is re-read only once every \SI{1.887}{s}, because the loop spends almost all its time in busy-wait delays while rewriting the LCD. The report closes with the changes needed before such a design could be trusted as a real safety function.
+\end{abstract}
+
+\noindent\textbf{Keywords:} 8051, AT89C51, MQ-3, L293D, HD44780 LCD, Embedded C, safety interlock, Proteus, SDCC, instruction-level simulation.
+
+% ------------------------------------------------------------------
+\section{Introduction}
+Operating machinery under the influence of alcohol is a well-known cause of industrial and road accidents. A simple countermeasure is an interlock: the machine is enabled only while a sensor reports a safe condition, and it is disabled with a visible and audible alarm otherwise. This project implements that idea at the smallest useful scale. One gas sensor, one 8-bit microcontroller and one motor stand in for the operator check, the controller and the machine.
+
+The aims were to:
+\begin{enumerate}
+\item interface a gas sensor, a motor driver, a buzzer and an LCD to an 8051;
+\item write the control logic in Embedded C and simulate the complete circuit;
+\item check the behaviour, including how quickly the machine stops.
+\end{enumerate}
+
+% ------------------------------------------------------------------
+\section{System design}
+\subsection{Architecture}
+Figure~\ref{fig:arch} shows the system. The AT89C51 uses one port for each function. Port~2 reads the sensor and also carries the LCD control lines. Port~1 is the LCD data bus. Port~3 drives the motor driver and Port~0 drives the buzzer.
+
+\begin{figure}[!htbp]
+\centering
+\begin{subfigure}[b]{0.48\textwidth}\centering
+\includegraphics[width=\textwidth]{block-diagram.png}\caption{Block diagram}\end{subfigure}\hfill
+\begin{subfigure}[b]{0.48\textwidth}\centering
+\includegraphics[width=\textwidth]{system-flowchart.png}\caption{Control flow}\end{subfigure}
+\caption{System architecture and firmware flow.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{Circuit}
+The Proteus schematic is shown in Figure~\ref{fig:sch} and the pin assignment in Table~\ref{tab:pins}.
+\begin{itemize}
+\item The AT89C51 runs from a crystal with two load capacitors.
+\item An RC network with a push-button provides power-on and manual reset.
+\item The MQ-3 module's digital output goes to P2.0. In the Proteus model this output is set by a logic test pin, so both states can be forced during simulation.
+\item The L293D's first channel drives the motor (labelled \emph{factory machine}). EN1 is tied high, so the two inputs IN1 and IN2 alone decide whether the motor runs.
+\item The LCD is an LM016L (HD44780-compatible) used in 8-bit mode.
+\end{itemize}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\textwidth]{circuit-schematic.png}
+\caption{Proteus schematic: AT89C51 with crystal and reset, MQ-3 sensor, LM016L LCD, buzzer, and L293D driving the DC motor.}
+\label{fig:sch}
+\end{figure}
+
+\begin{table}[!htbp]
+\centering
+\caption{Microcontroller pin assignment.}
+\label{tab:pins}
+\begin{tabular}{lll}
+\toprule
+Pin & Direction & Function \\
+\midrule
+P2.0 & in & MQ-3 digital output (1 = alcohol) \\
+P3.0, P3.1 & out & L293D IN1, IN2 \\
+P0.0 & out & Buzzer \\
+P1.0--P1.7 & out & LCD D0--D7 \\
+P2.5, P2.6, P2.7 & out & LCD RS, RW, E \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ------------------------------------------------------------------
+\section{Firmware}
+The program is about 100 lines of C. Keil-specific \texttt{sbit} declarations name the pins. Small helper functions write an LCD command (\texttt{cmd}), write a character (\texttt{ldata}) and print a string (\texttt{String}). Two more set the H-bridge inputs: \texttt{motorRun} sets IN1 = 1 and IN2 = 0, and \texttt{motorStop} sets both to 0.
+
+At start-up the LCD is set to 8-bit, two-line mode (\texttt{0x38}), display on with the cursor off (\texttt{0x0C}), and cleared (\texttt{0x01}). The main loop is then:
+
+\begin{lstlisting}
+while (1) {
+    alert = sensorIN;                 /* read P2.0 */
+    if (alert != 1) {                 /* no alcohol */
+        motorRun();  buzz = 0;
+        cmd(0x80);   String("Alcohol Free    ");
+    } else {                          /* alcohol sensed */
+        motorStop(); buzz = 1;
+        cmd(0x80);   String("Alcohol Detected");
+    }
+}
+\end{lstlisting}
+
+The free-state message is padded with spaces to 16 characters, so it fully overwrites \texttt{Alcohol Detected} when the state changes back. Timing uses a software loop, \texttt{Delay(t)}, which counts $t \times 750$ iterations. \texttt{Delay(10)} is called once when each LCD byte is latched, and again between characters.
+
+% ------------------------------------------------------------------
+\section{Verification}
+\subsection{Method}
+The circuit was first tested in Proteus with the Keil hex loaded into the AT89C51. The sensor test pin was toggled and the LCD, buzzer and motor were watched.
+
+So that the check can be repeated without Keil or Proteus, the same source was also compiled with SDCC~4.2. The only changes are mechanical: the header becomes \texttt{<8051.h>} and each \texttt{sbit} line becomes a \texttt{\#define} to SDCC's pin name. The C logic is untouched. The output is 393 bytes of code, well inside the AT89C51's 4~KB flash. A Python script drives the s51 simulator at \SI{11.0592}{MHz}. It forces P2.0, sets a breakpoint on \texttt{ldata} to capture every character sent to the LCD, and reads the port latches. It then steps the program while toggling the sensor to record a timing trace.
+
+\subsection{Functional result}
+Table~\ref{tab:func} gives the result. The output pattern matches the design in both states.
+
+\begin{table}[!htbp]
+\centering
+\caption{Simulated outputs for each sensor state.}
+\label{tab:func}
+\begin{tabular}{cccccc}
+\toprule
+P2.0 & LCD line 1 & P3.0 & P3.1 & Motor & Buzzer (P0.0) \\
+\midrule
+0 & \texttt{Alcohol Free} & 1 & 0 & runs & 0 (off) \\
+1 & \texttt{Alcohol Detected} & 0 & 0 & stops & 1 (on) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Reaction time}
+Breakpoints on \texttt{cmd} show that one pass of the main loop takes \SI{1.887}{s}. Each \texttt{Delay(10)} lasts about \SI{57}{ms}, and each character costs two of them. Sixteen characters plus the cursor command therefore take $16 \times 2 \times 57 + 57 \approx \SI{1.89}{s}$. The sensor is read only at the start of each pass, so a change on P2.0 is acted on anywhere from almost immediately up to \SI{1.89}{s} later, depending on where in the pass it arrives.
+
+Figure~\ref{fig:timing} shows a simulated run. Alcohol appears at \SI{2.97}{s}, and the motor stops and the buzzer sounds \SI{0.98}{s} later. The air clears at \SI{6.91}{s}, and the motor restarts \SI{0.81}{s} later. The trace also shows the power-on behaviour. All 8051 port latches reset to 1, so for the first \SI{0.17}{s} the buzzer is on and both L293D inputs are high. Both inputs high brakes the motor, so it stays still until the firmware sets the ports.
+
+Keil generates different code from SDCC, so the exact delay on the Keil build will differ. The structure that causes it is the same.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.8\textwidth]{simulated-timing.png}
+\caption{s51 simulation: sensor input, motor-run condition and buzzer. The arrows mark the delay from a sensor change to the outputs responding.}
+\label{fig:timing}
+\end{figure}
+
+% ------------------------------------------------------------------
+\section{Discussion and improvements}
+The prototype shows the interlock concept correctly. Several changes would be needed before it could be relied on as a safety function.
+
+\begin{itemize}
+\item \textbf{Faster reaction.} The HD44780 needs only about \SI{40}{\micro s} per character and \SI{1.6}{ms} for a clear, so the \SI{57}{ms} delays are far longer than necessary. Three changes would help: shorten the delays (or time them with Timer~0), check the sensor between characters, and rewrite the LCD only when the state changes. Together these bring the stop time down to milliseconds.
+\item \textbf{Fail-safe behaviour.} Port~2 has internal pull-ups, so a broken sensor wire reads as 1 and the machine stops. That is the safe direction for a fault. Many commercial MQ-3 breakout boards pull their output \emph{low} on detection, which is the opposite polarity to the Proteus model. If the logic is inverted for such a module, an external pull-down or a sensor-presence check is needed to keep a wiring fault safe.
+\item \textbf{Latching and reset.} At present the motor restarts as soon as the reading clears. A real interlock should latch the trip and require a deliberate reset, so that a brief clean reading cannot restart the machine.
+\item \textbf{Measurement quality.} The digital output only compares against a trimmer setting. Reading the analog output through an ADC would allow a calibrated threshold with hysteresis, plus a warm-up period after power-on while the sensor heater stabilises.
+\item \textbf{Actuation.} For a real machine the L293D would be replaced by a properly rated contactor or safety relay, with electrical isolation between the controller and the load.
+\end{itemize}
+
+% ------------------------------------------------------------------
+\section{Conclusion}
+An 8051-based alcohol interlock was designed, programmed in Embedded C and simulated in Proteus. An independent SDCC build run on the s51 simulator confirms the intended behaviour: the motor runs and the LCD shows \emph{Alcohol Free} when the sensor is low, and the motor stops with the buzzer on and \emph{Alcohol Detected} shown when it is high. The same test exposes a reaction delay of up to \SI{1.9}{s} caused by blocking LCD delays, and it points to the changes that would remove it. The simulator script and both builds are in the project repository, so the result can be reproduced.
+
+\end{document}
